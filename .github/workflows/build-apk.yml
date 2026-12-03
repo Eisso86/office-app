@@ -1,0 +1,70 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: "اسم التطبيق"
+        default: "My Office"
+        required: true
+      abi:
+        description: "المعمارية"
+        default: "arm64-v8a"
+        type: choice
+        options: [arm64-v8a, armeabi-v7a, x86_64, x86]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+                      /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
+                      /usr/local/lib/node_modules /opt/microsoft /opt/google
+          sudo docker image prune -af || true
+          df -h /
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Enable deb-src (for libreoffice build-dep)
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ inputs.abi }}-${{ github.run_id }}
+          restore-keys: ccache-${{ inputs.abi }}-
+
+      - name: Build
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          ABI: ${{ inputs.abi }}
+          WORK_DIR: ${{ runner.temp }}/office-build
+          CCACHE_DIR: /home/runner/.cache/ccache
+          CCACHE_MAXSIZE: 8G
+        run: |
+          export ANDROID_SDK="$ANDROID_SDK_ROOT"
+          chmod +x build-office-app.sh
+          ./build-office-app.sh
+
+      - name: Collect APK
+        if: success()
+        run: |
+          mkdir -p out
+          find "${{ runner.temp }}/office-build/collabora-office/android" -name "*.apk" -path "*outputs*" -exec cp {} out/ \;
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: office-apk-${{ inputs.abi }}
+          path: out/*.apk
