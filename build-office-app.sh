@@ -15,12 +15,27 @@ set -euo pipefail
 
 # ---------- الإعدادات (غيّرها إذا بدك) ----------
 APP_NAME="${APP_NAME:-My Office}"          # اسم التطبيق اللي بيطلع على الموبايل
+BUILD_FORMAT="${BUILD_FORMAT:-apk}"         # apk أو aab
+PLAY_PACKAGE="${PLAY_PACKAGE:-com.eisso.office}"
+PLAY_VERSION_CODE="${PLAY_VERSION_CODE:-1}"
+COLLABORA_REVISION="${COLLABORA_REVISION:-4293cb6f7926977a33e7a2130111c2c03422fccc}"
 ABI="${ABI:-arm64-v8a}"
 WORK_DIR="${WORK_DIR:-$HOME/office-build}"
 ANDROID_SDK="${ANDROID_SDK:-$HOME/Android/Sdk}"
 NDK_VERSION="${NDK_VERSION:-29.0.14206865}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
 # -------------------------------------------------
+
+case "$BUILD_FORMAT" in
+  apk) ;;
+  aab)
+    [[ "$ABI" == arm64-v8a ]] || { echo "Use arm64-v8a for this Play build" >&2; exit 1; }
+    [[ "$PLAY_PACKAGE" =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$ ]] || { echo "Invalid Android application ID" >&2; exit 1; }
+    [[ "$PLAY_VERSION_CODE" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "Invalid Play version code" >&2; exit 1; }
+    [[ "$COLLABORA_REVISION" =~ ^[a-f0-9]{40}$ ]] || { echo "Specify a pinned Collabora commit" >&2; exit 1; }
+    ;;
+  *) echo "Unsupported BUILD_FORMAT" >&2; exit 1 ;;
+esac
 
 case "$ABI" in
   arm64-v8a)   DISTRO=CPAndroidAarch64 ;;
@@ -64,10 +79,19 @@ fi
 echo "==> 3) تنزيل الكود"
 mkdir -p "$WORK_DIR"
 cd "$WORK_DIR"
-if [[ ! -d collabora-office ]]; then
+if [[ "$BUILD_FORMAT" == aab && ! -d collabora-office ]]; then
+  git init -q collabora-office
+  git -C collabora-office remote add origin https://gerrit.collaboraoffice.com/online
+  git -C collabora-office fetch --depth 1 origin "$COLLABORA_REVISION"
+  git -C collabora-office checkout --detach FETCH_HEAD
+elif [[ ! -d collabora-office ]]; then
   git clone --depth 1 --branch main https://gerrit.collaboraoffice.com/online collabora-office
 fi
 cd collabora-office
+if [[ "$BUILD_FORMAT" == aab ]]; then
+  [[ "$(git rev-parse HEAD)" == "$COLLABORA_REVISION" ]] || { echo "Unexpected Collabora revision" >&2; exit 1; }
+  git rev-parse HEAD
+fi
 
 echo "==> 4) بناء المحرك (LibreOffice) — هون أطول خطوة"
 cd engine
@@ -88,12 +112,23 @@ cd ..
 
 echo "==> 5) بناء طبقة التطبيق باسم: $APP_NAME"
 ./autogen.sh
-./configure --enable-androidapp --with-android-abi="$ABI" \
-            --with-app-name="$APP_NAME" --disable-branding
+if [[ "$BUILD_FORMAT" == aab ]]; then
+  ./configure --enable-androidapp --with-android-abi="$ABI" \
+              --with-app-name="$APP_NAME" --with-app-package-name="$PLAY_PACKAGE" --disable-branding
+else
+  ./configure --enable-androidapp --with-android-abi="$ABI" --with-app-name="$APP_NAME" --disable-branding
+fi
 make -j"$JOBS"
 
-echo "==> 6) بناء الـ APK"
+echo "==> 6) Android package"
 cd android
+if [[ "$BUILD_FORMAT" == aab ]]; then
+  grep -Eq '^[[:space:]]*versionCode [0-9]+' app/appSettings.gradle
+  sed -i -E "s/^([[:space:]]*versionCode )[0-9]+/\1$PLAY_VERSION_CODE/" app/appSettings.gradle
+  grep -Eq "^[[:space:]]*versionCode $PLAY_VERSION_CODE$" app/appSettings.gradle
+  ./gradlew --no-daemon :app:bundleRelease
+  exit
+fi
 ./gradlew assembleDebug
 
 echo
