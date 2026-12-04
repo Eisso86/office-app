@@ -126,6 +126,13 @@ if [[ "$BUILD_FORMAT" == aab ]]; then
   grep -Eq '^[[:space:]]*versionCode [0-9]+' app/appSettings.gradle
   sed -i -E "s/^([[:space:]]*versionCode )[0-9]+/\1$PLAY_VERSION_CODE/" app/appSettings.gradle
   grep -Eq "^[[:space:]]*versionCode $PLAY_VERSION_CODE$" app/appSettings.gradle
+  # App bundles disable upstream APK ABI splits. Limit both modules to the
+  # architecture for which the LibreOffice native engine was built.
+  for gradle_file in app/build.gradle lib/build.gradle; do
+    test "$(grep -Ec '^[[:space:]]*defaultConfig[[:space:]]*\{' "$gradle_file")" -eq 1
+    sed -i '/^[[:space:]]*defaultConfig[[:space:]]*{/a\        ndk { abiFilters "arm64-v8a" }' "$gradle_file"
+    grep -F 'ndk { abiFilters "arm64-v8a" }' "$gradle_file"
+  done
   ./gradlew --no-daemon :app:bundleRelease
   exit
 fi
