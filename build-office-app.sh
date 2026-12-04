@@ -12,6 +12,7 @@
 #   ./build-office-app.sh                 # arm64 (معظم الموبايلات)
 #   ABI=armeabi-v7a ./build-office-app.sh # موبايلات قديمة
 set -euo pipefail
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # ---------- الإعدادات (غيّرها إذا بدك) ----------
 APP_NAME="${APP_NAME:-My Office}"          # اسم التطبيق اللي بيطلع على الموبايل
@@ -119,6 +120,9 @@ if source.count(old) != 1 or source.count("askForAllFilesAccess();") != 1:
 manifest.write_text(patched_manifest, encoding="utf-8")
 activity.write_text(source.replace(old, new), encoding="utf-8")
 PY
+  if [[ "${EISSO_PDF_SHARE:-0}" == 1 ]]; then
+    python3 "$SCRIPT_DIR/patches/android_pdf_share.py"
+  fi
 fi
 
 echo "==> 4) بناء المحرك (LibreOffice) — هون أطول خطوة"
