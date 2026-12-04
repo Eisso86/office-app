@@ -1,0 +1,116 @@
+name: Build Play App Bundle
+
+on:
+  push:
+    branches: [play-internal-aab]
+    paths: ['build-office-app.sh', '.github/workflows/build-play-aab.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-aab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost \
+                      /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
+                      /opt/microsoft /opt/google
+          sudo docker image prune -af || true
+          df -h /
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable deb-src (for libreoffice build-dep)
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-arm64-v8a-${{ github.run_id }}
+          restore-keys: ccache-arm64-v8a-
+
+      - name: Build
+        env:
+          APP_NAME: Eisso Office
+          BUILD_FORMAT: aab
+          PLAY_PACKAGE: com.eisso.office
+          PLAY_VERSION_CODE: "1"
+          ABI: arm64-v8a
+          WORK_DIR: ${{ runner.temp }}/office-build
+          CCACHE_DIR: /home/runner/.cache/ccache
+          CCACHE_MAXSIZE: 8G
+        run: |
+          export ANDROID_SDK="$ANDROID_SDK_ROOT"
+          chmod +x build-office-app.sh
+          ./build-office-app.sh
+
+      - name: Save ccache (even on failure)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-arm64-v8a-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Validate unsigned Android App Bundle
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          mapfile -d '' -t bundles < <(find "$RUNNER_TEMP/office-build/collabora-office/android" -path '*/outputs/bundle/release/*.aab' -print0)
+          test "${#bundles[@]}" -eq 1
+          cp "${bundles[0]}" out/eisso-office-v1-unsigned.aab
+          aab="$PWD/out/eisso-office-v1-unsigned.aab"
+          unzip -tq "$aab"
+          jar="$RUNNER_TEMP/bundletool.jar"
+          curl -fLsS --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$jar"
+          java -jar "$jar" validate --bundle="$aab"
+          java -jar "$jar" dump manifest --bundle="$aab" --module=base > "$RUNNER_TEMP/play-manifest.xml"
+          python3 - "$RUNNER_TEMP/play-manifest.xml" "$aab" "$RUNNER_TEMP" <<'PY'
+          import pathlib, subprocess, sys, tempfile, xml.etree.ElementTree as ET, zipfile
+
+          ns = "{http://schemas.android.com/apk/res/android}"
+          manifest = ET.parse(sys.argv[1]).getroot()
+          assert manifest.get("package") == "com.eisso.office", manifest.attrib
+          assert manifest.get(ns + "versionCode") == "1", manifest.attrib
+          assert int(manifest.find("uses-sdk").get(ns + "targetSdkVersion")) >= 36
+          assert manifest.find("application").get(ns + "debuggable") != "true"
+          with zipfile.ZipFile(sys.argv[2]) as bundle, tempfile.TemporaryDirectory(dir=sys.argv[3]) as tmp:
+              libraries = [e for e in bundle.infolist() if e.filename.endswith(".so") and "/lib/arm64-v8a/" in e.filename]
+              assert libraries, "No ARM64 native libraries in bundle"
+              bad = []
+              for item in libraries:
+                  path = pathlib.Path(bundle.extract(item, tmp))
+                  headers = subprocess.check_output(["readelf", "-lW", str(path)], text=True)
+                  alignments = [int(line.split()[-1], 16) for line in headers.splitlines() if line.strip().startswith("LOAD ")]
+                  if not alignments or min(alignments) < 16384:
+                      bad.append(item.filename)
+              if bad:
+                  raise SystemExit("Native libraries lack 16 KB ELF alignment: " + ", ".join(bad))
+              print(f"ARM64 ELF alignment verified for {len(libraries)} libraries")
+          PY
+          java -jar "$jar" dump config --bundle="$aab" | grep PAGE_ALIGNMENT_16K
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: office-play-unsigned-aab
+          path: out/eisso-office-v1-unsigned.aab
+          if-no-files-found: error
+          retention-days: 14
