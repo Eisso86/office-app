@@ -91,6 +91,34 @@ cd collabora-office
 if [[ "$BUILD_FORMAT" == aab ]]; then
   [[ "$(git rev-parse HEAD)" == "$COLLABORA_REVISION" ]] || { echo "Unexpected Collabora revision" >&2; exit 1; }
   git rev-parse HEAD
+
+  # Play release: use the Android document picker rather than requesting
+  # broad storage access for the optional "save beside the original" fallback.
+  python3 - <<'PY'
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+manifest = Path("android/app/src/main/AndroidManifest.xml")
+activity = Path("android/lib/src/main/java/org/libreoffice/androidlib/LOActivity.java")
+permission = "android.permission.MANAGE_EXTERNAL_STORAGE"
+source = manifest.read_text(encoding="utf-8")
+patched_manifest, count = re.subn(
+    r'(?m)^    <uses-permission android:name="android\.permission\.MANAGE_EXTERNAL_STORAGE" />\n',
+    "", source,
+)
+if count != 1 or permission in patched_manifest:
+    raise SystemExit("Unexpected all-files access declaration in pinned manifest")
+ET.fromstring(patched_manifest)
+
+source = activity.read_text(encoding="utf-8")
+old = "                        if (canAllFilesAccessHelp())\n                            askForAllFilesAccess();\n"
+new = "                        // Play builds do not offer broad storage access.\n"
+if source.count(old) != 1 or source.count("askForAllFilesAccess();") != 1:
+    raise SystemExit("Unexpected all-files prompt in pinned upstream activity")
+manifest.write_text(patched_manifest, encoding="utf-8")
+activity.write_text(source.replace(old, new), encoding="utf-8")
+PY
 fi
 
 echo "==> 4) بناء المحرك (LibreOffice) — هون أطول خطوة"
