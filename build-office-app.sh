@@ -39,7 +39,8 @@ if command -v apt-get >/dev/null; then
     gperf flex bison nasm zip unzip ccache python3 python3-dev openjdk-17-jdk ant \
     libxml2-utils xsltproc libkrb5-dev libnss3-dev libcups2-dev libfontconfig1-dev \
     libx11-dev libxext-dev libxrender-dev libxrandr-dev libxinerama-dev \
-    libcap-dev libpam0g-dev libssl-dev libpng-dev libzstd-dev
+    libcap-dev libpam0g-dev libssl-dev libpng-dev libzstd-dev \
+    python3-polib python3-lxml libcppunit-dev
   # باقي اعتماديات LibreOffice (بدها deb-src مفعّلة بمصادر apt)
   sudo apt-get build-dep -y libreoffice || \
     echo "!! build-dep فشل — فعّل deb-src بـ /etc/apt/sources.list وعيد، أو كمّل وشوف شو ناقص"
