@@ -2,8 +2,8 @@ name: Build Play App Bundle
 
 on:
   push:
-    branches: [play-internal-aab]
-    paths: ['build-office-app.sh', '.github/workflows/build-play-aab.yml']
+    branches: [eisso-pdf-share-preview]
+    paths: ['build-office-app.sh', '.github/workflows/build-play-aab.yml', 'patches/android_pdf_share.py']
   workflow_dispatch:
 
 permissions:
@@ -50,10 +50,11 @@ jobs:
 
       - name: Build
         env:
-          APP_NAME: Eisso Office
+          APP_NAME: Eisso Office Preview
           BUILD_FORMAT: aab
-          PLAY_PACKAGE: com.eisso.office
-          PLAY_VERSION_CODE: "1"
+          PLAY_PACKAGE: com.eisso.office.preview
+          PLAY_VERSION_CODE: "2"
+          EISSO_PDF_SHARE: "1"
           ABI: arm64-v8a
           WORK_DIR: ${{ runner.temp }}/office-build
           CCACHE_DIR: /home/runner/.cache/ccache
@@ -76,8 +77,8 @@ jobs:
           mkdir -p out
           mapfile -d '' -t bundles < <(find "$RUNNER_TEMP/office-build/collabora-office/android" -path '*/outputs/bundle/release/*.aab' -print0)
           test "${#bundles[@]}" -eq 1
-          cp "${bundles[0]}" out/eisso-office-v1-unsigned.aab
-          aab="$PWD/out/eisso-office-v1-unsigned.aab"
+          cp "${bundles[0]}" out/eisso-office-pdf-preview-unsigned.aab
+          aab="$PWD/out/eisso-office-pdf-preview-unsigned.aab"
           unzip -tq "$aab"
           jar="$RUNNER_TEMP/bundletool.jar"
           curl -fLsS --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$jar"
@@ -88,8 +89,11 @@ jobs:
 
           ns = "{http://schemas.android.com/apk/res/android}"
           manifest = ET.parse(sys.argv[1]).getroot()
-          assert manifest.get("package") == "com.eisso.office", manifest.attrib
-          assert manifest.get(ns + "versionCode") == "1", manifest.attrib
+          assert manifest.get("package") == "com.eisso.office.preview", manifest.attrib
+          assert manifest.get(ns + "versionCode") == "2", manifest.attrib
+          assert all(e.get(ns + "name") != "android.permission.MANAGE_EXTERNAL_STORAGE" for e in manifest if e.tag.startswith("uses-permission"))
+          share = [p for p in manifest.findall("application/provider") if p.get(ns + "authorities") == "com.eisso.office.preview.eisso.pdfshare"]
+          assert len(share) == 1 and share[0].get(ns + "exported") == "false" and share[0].get(ns + "grantUriPermissions") == "true", share
           assert int(manifest.find("uses-sdk").get(ns + "targetSdkVersion")) >= 36
           assert manifest.find("application").get(ns + "debuggable") != "true"
           with zipfile.ZipFile(sys.argv[2]) as bundle, tempfile.TemporaryDirectory(dir=sys.argv[3]) as tmp:
@@ -110,7 +114,36 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: office-play-unsigned-aab
-          path: out/eisso-office-v1-unsigned.aab
+          name: office-pdf-preview-unsigned-aab
+          path: out/eisso-office-pdf-preview-unsigned.aab
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create and verify separate Android preview APK
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/pdf-preview"
+          mkdir -p "$work"
+          trap 'rm -f "$work/preview.p12" "$work/signer.pass"' EXIT
+          export PREVIEW_PASSWORD="$(openssl rand -hex 18)"
+          printf '%s\n' "$PREVIEW_PASSWORD" > "$work/signer.pass"
+          keytool -genkeypair -keystore "$work/preview.p12" -storetype PKCS12 \
+            -storepass:env PREVIEW_PASSWORD -keypass:env PREVIEW_PASSWORD \
+            -alias preview -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=Eisso Office PDF Preview'
+          java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --mode=universal \
+            --bundle=out/eisso-office-pdf-preview-unsigned.aab --output="$work/preview.apks" \
+            --ks="$work/preview.p12" --ks-key-alias=preview \
+            --ks-pass=file:"$work/signer.pass" --key-pass=file:"$work/signer.pass"
+          unzip -p "$work/preview.apks" universal.apk > out/Eisso-Office-PDF-Preview.apk
+          unzip -tq out/Eisso-Office-PDF-Preview.apk
+          signer="$(find "$ANDROID_SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$signer"
+          "$signer" verify --verbose out/Eisso-Office-PDF-Preview.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eisso-office-pdf-preview-apk
+          path: out/Eisso-Office-PDF-Preview.apk
           if-no-files-found: error
           retention-days: 14
