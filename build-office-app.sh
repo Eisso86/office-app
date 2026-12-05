@@ -123,6 +123,9 @@ PY
   if [[ "${EISSO_PDF_SHARE:-0}" == 1 ]]; then
     python3 "$SCRIPT_DIR/patches/android_pdf_share.py"
   fi
+  if [[ "${EISSO_RELEASE_BRAND:-0}" == 1 ]]; then
+    python3 "$SCRIPT_DIR/patches/android_release_branding.py"
+  fi
 fi
 
 echo "==> 4) بناء المحرك (LibreOffice) — هون أطول خطوة"
@@ -146,7 +149,7 @@ echo "==> 5) بناء طبقة التطبيق باسم: $APP_NAME"
 ./autogen.sh
 if [[ "$BUILD_FORMAT" == aab ]]; then
   ./configure --enable-androidapp --with-android-abi="$ABI" \
-              --with-app-name="$APP_NAME" --with-app-package-name="$PLAY_PACKAGE" --disable-branding
+              --with-app-name="$APP_NAME" --with-vendor="Hasan Eisso" --with-app-package-name="$PLAY_PACKAGE" --disable-branding
 else
   ./configure --enable-androidapp --with-android-abi="$ABI" --with-app-name="$APP_NAME" --disable-branding
 fi
